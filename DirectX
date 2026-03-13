@@ -1,0 +1,807 @@
+-- DirectX Base Protector
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Stats = game:GetService("Stats")
+local lp = Players.LocalPlayer
+
+if _G.DXProtectorLoaded then return end
+_G.DXProtectorLoaded = true
+
+local core = {
+    AdminRemote     = nil,
+    MyPlot          = nil,
+    StealHitbox     = nil,
+    LastPunishTime  = {},
+    AntiSteal       = false,
+    AntiTp          = false,
+    BorderKick      = false,
+    PlayerPositions = {},
+    TpCooldowns     = {},
+    BorderSpammed   = {},
+    StealSpammed    = {},
+}
+
+task.spawn(function()
+    if not lp.Character then lp.CharacterAdded:Wait() end
+    task.wait(1)
+    pcall(function()
+        local net = ReplicatedStorage:WaitForChild("Packages", 5):WaitForChild("Net", 5)
+        local children = net:GetChildren()
+        local byIdx, byName = {}, {}
+        for i, obj in ipairs(children) do
+            byIdx[i] = obj
+            byName[obj.Name] = i
+        end
+        local anchorIdx = byName["RF/a0e78691-cb9b-4efc-ac08-9c06fea70059"]
+        if anchorIdx then
+            local actual = byIdx[anchorIdx + 1]
+            if actual then core.AdminRemote = actual end
+        end
+    end)
+end)
+
+task.spawn(function()
+    while task.wait(0.5) do
+        if core.MyPlot then break end
+        pcall(function()
+            local ws = game:GetService("Workspace")
+            local plots = ws:FindFirstChild("Plots")
+            if not plots then return end
+            for _, p in ipairs(plots:GetChildren()) do
+                local sign = p:FindFirstChild("PlotSign")
+                if sign then
+                    local lbl = sign:FindFirstChild("TextLabel", true)
+                    if lbl then
+                        local t = lbl.Text:lower()
+                        if t:find(lp.Name:lower()) or t:find(lp.DisplayName:lower()) then
+                            core.MyPlot = p
+                            core.StealHitbox = p:FindFirstChild("StealHitbox", true)
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end)
+
+local statusCallback = nil
+
+local function fireAdmin(p, cmd)
+    if not core.AdminRemote then return end
+    pcall(function()
+        core.AdminRemote:InvokeServer("f888ee6e-c86d-46e1-93d7-0639d6635d42", p, cmd)
+    end)
+end
+
+local function punishPlayer(p, source)
+    if not core.AdminRemote then return end
+    if not p or p == lp then return end
+    local char = p.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local uid = p.UserId
+    if core.LastPunishTime[uid] and tick() - core.LastPunishTime[uid] < 2 then return end
+    core.LastPunishTime[uid] = tick()
+    if statusCallback then statusCallback("FIRING ON " .. p.Name .. " [" .. (source or "?") .. "]") end
+    task.spawn(function()
+        fireAdmin(p, "balloon")
+        task.wait(0.5)
+        fireAdmin(p, "rocket")
+        task.wait(0.5)
+        fireAdmin(p, "jail")
+        task.wait(2)
+        if statusCallback then statusCallback("watching...") end
+    end)
+end
+
+task.spawn(function()
+    if hookfunction and fireproximityprompt then
+        local oldFPP = fireproximityprompt
+        hookfunction(fireproximityprompt, newcclosure(function(prompt, ...)
+            if core.AntiSteal then
+                local at = (prompt.ActionText or ""):lower()
+                local ot = (prompt.ObjectText  or ""):lower()
+                if at:find("steal") or ot:find("steal") then
+                    local part = prompt.Parent
+                    local searchPos = (part and part:IsA("BasePart") and part.Position)
+                        or (lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") and lp.Character.HumanoidRootPart.Position)
+                    if searchPos then
+                        local best, bestD = nil, math.huge
+                        for _, p in ipairs(Players:GetPlayers()) do
+                            if p ~= lp then
+                                local c = p.Character
+                                if c then
+                                    local h = c:FindFirstChild("HumanoidRootPart")
+                                    if h then
+                                        local d = (h.Position - searchPos).Magnitude
+                                        if d < bestD then bestD = d best = p end
+                                    end
+                                end
+                            end
+                        end
+                        if best and bestD < 25 then punishPlayer(best, "prompt") end
+                    end
+                end
+            end
+            return oldFPP(prompt, ...)
+        end))
+    end
+
+    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+        if obj:IsA("RemoteEvent") then
+            obj.OnClientEvent:Connect(function(...)
+                if not core.AntiSteal then return end
+                for _, a in ipairs({...}) do
+                    if type(a) == "string" and a:lower():find("steal") then
+                        local myHRP = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                        if not myHRP then return end
+                        local best, bestDist = nil, math.huge
+                        for _, p in ipairs(Players:GetPlayers()) do
+                            if p ~= lp then
+                                local char = p.Character
+                                if char then
+                                    local hrp = char:FindFirstChild("HumanoidRootPart")
+                                    if hrp then
+                                        local dist = (hrp.Position - myHRP.Position).Magnitude
+                                        if dist < bestDist then bestDist = dist best = p end
+                                    end
+                                end
+                            end
+                        end
+                        if best then punishPlayer(best, "event") end
+                        return
+                    end
+                end
+            end)
+        end
+    end
+
+    RunService.Heartbeat:Connect(function()
+        if not core.AntiSteal or not core.StealHitbox then return end
+        local cf   = core.StealHitbox.CFrame
+        local size = core.StealHitbox.Size
+        local hx, hz = size.X * 0.5, size.Z * 0.5
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local char = p.Character
+                if char then
+                    local hrp = char:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local rel = cf:PointToObjectSpace(hrp.Position)
+                        if math.abs(rel.X) <= hx and math.abs(rel.Z) <= hz then
+                            for _, child in ipairs(char:GetChildren()) do
+                                if child:IsA("Tool") then
+                                    local key = tostring(p.UserId) .. "_steal"
+                                    if not core.StealSpammed[key] then
+                                        core.StealSpammed[key] = true
+                                        punishPlayer(p, "hitbox")
+                                        task.delay(4, function() core.StealSpammed[key] = nil end)
+                                    end
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end)
+
+RunService.Heartbeat:Connect(function()
+    if core.BorderKick and core.StealHitbox and core.AdminRemote then
+        local cf   = core.StealHitbox.CFrame
+        local size = core.StealHitbox.Size
+        local hx, hz = size.X * 0.5, size.Z * 0.5
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local char = p.Character
+                if char then
+                    local hrp = char:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local rel = cf:PointToObjectSpace(hrp.Position)
+                        if math.abs(rel.X) <= hx and math.abs(rel.Z) <= hz then
+                            local uid = p.UserId
+                            if not core.BorderSpammed[uid] then
+                                core.BorderSpammed[uid] = true
+                                punishPlayer(p, "border")
+                                task.delay(5, function() core.BorderSpammed[uid] = nil end)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if core.AntiTp and core.AdminRemote then
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= lp then
+                local char = p.Character
+                if char then
+                    local hrp = char:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local cur = hrp.Position
+                        local uid = p.UserId
+                        local last = core.PlayerPositions[uid]
+                        if last and (cur - last).Magnitude > 7 then
+                            local hasTool = false
+                            for _, child in ipairs(char:GetChildren()) do
+                                if child:IsA("Tool") then hasTool = true break end
+                            end
+                            if hasTool then
+                                if not core.TpCooldowns[uid] or tick() - core.TpCooldowns[uid] > 3 then
+                                    core.TpCooldowns[uid] = tick()
+                                    punishPlayer(p, "tp-scam")
+                                end
+                            end
+                        end
+                        core.PlayerPositions[uid] = cur
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- SCREEN GUI
+-- ============================================================
+local sg = Instance.new("ScreenGui")
+sg.Name = "DXBaseProtector"
+sg.ResetOnSpawn = false
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+sg.Parent = lp.PlayerGui
+
+local W, H = 260, 300
+
+-- ============================================================
+-- MAIN UI (built first so loader can reference it)
+-- ============================================================
+local main = Instance.new("Frame", sg)
+main.Size = UDim2.fromOffset(W, H)
+main.Position = UDim2.new(0, 18, 0.5, -(H/2))
+main.BackgroundColor3 = Color3.fromRGB(10, 8, 18)
+main.BackgroundTransparency = 1
+main.Active = true
+main.Draggable = true
+main.BorderSizePixel = 0
+main.Visible = false
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+local bgGrad = Instance.new("UIGradient", main)
+bgGrad.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0,   Color3.fromRGB(18, 10, 35)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(10, 8, 20)),
+    ColorSequenceKeypoint.new(1,   Color3.fromRGB(20, 8, 28)),
+}
+bgGrad.Rotation = 130
+
+local mainStroke = Instance.new("UIStroke", main)
+mainStroke.Color = Color3.fromRGB(180, 45, 12)
+mainStroke.Thickness = 1.3
+mainStroke.Transparency = 0.45
+
+local glowEdge = Instance.new("Frame", main)
+glowEdge.Size = UDim2.new(1, -4, 1, -4)
+glowEdge.Position = UDim2.fromOffset(2, 2)
+glowEdge.BackgroundTransparency = 1
+glowEdge.BorderSizePixel = 0
+Instance.new("UICorner", glowEdge).CornerRadius = UDim.new(0, 10)
+local glowStroke = Instance.new("UIStroke", glowEdge)
+glowStroke.Color = Color3.fromRGB(255, 80, 20)
+glowStroke.Thickness = 1
+glowStroke.Transparency = 0.82
+
+task.spawn(function()
+    while main and main.Parent do
+        TweenService:Create(glowStroke, TweenInfo.new(2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {Transparency = 0.65}):Play()
+        task.wait(2)
+        TweenService:Create(glowStroke, TweenInfo.new(2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {Transparency = 0.88}):Play()
+        task.wait(2)
+    end
+end)
+
+-- particles
+local mainParticles = {}
+local particleCanvas = Instance.new("Frame", main)
+particleCanvas.Size = UDim2.fromScale(1, 1)
+particleCanvas.BackgroundTransparency = 1
+particleCanvas.ClipsDescendants = true
+particleCanvas.ZIndex = 0
+
+local function spawnMainParticle()
+    local p = Instance.new("Frame", particleCanvas)
+    local sz = math.random(1, 3)
+    p.Size = UDim2.fromOffset(sz, sz)
+    p.BackgroundColor3 = (math.random() > 0.5)
+        and Color3.fromRGB(math.random(180,240), math.random(40,70), math.random(10,25))
+        or  Color3.fromRGB(math.random(80,130), math.random(20,50), math.random(180,255))
+    p.BackgroundTransparency = math.random(30, 65) / 100
+    p.BorderSizePixel = 0
+    p.ZIndex = 1
+    Instance.new("UICorner", p).CornerRadius = UDim.new(1, 0)
+    local px = math.random(0, W)
+    local py = math.random(0, H)
+    p.Position = UDim2.fromOffset(px, py)
+    local vx = (math.random() - 0.5) * 0.9
+    local vy = (math.random() - 0.5) * 0.9
+    table.insert(mainParticles, {frame=p, px=px, py=py, vx=vx, vy=vy, life=math.random(200,450), age=0})
+end
+for i = 1, 16 do spawnMainParticle() end
+
+RunService.Heartbeat:Connect(function()
+    if not main.Visible then return end
+    for i = #mainParticles, 1, -1 do
+        local pt = mainParticles[i]
+        pt.age = pt.age + 1
+        pt.vy = pt.vy - 0.007
+        pt.px = pt.px + pt.vx
+        pt.py = pt.py + pt.vy
+        if pt.px < 0 or pt.px > W then pt.vx = -pt.vx pt.px = math.clamp(pt.px, 0, W) end
+        if pt.py > H then pt.vy = -math.abs(pt.vy) * 0.82 pt.py = H end
+        if pt.py < 0 then pt.vy = math.abs(pt.vy) pt.py = 0 end
+        local alpha = 1 - (pt.age / pt.life)
+        pt.frame.BackgroundTransparency = 1 - (alpha * 0.55)
+        pt.frame.Position = UDim2.fromOffset(pt.px, pt.py)
+        if pt.age >= pt.life then
+            pt.frame:Destroy()
+            table.remove(mainParticles, i)
+            spawnMainParticle()
+        end
+    end
+end)
+
+local accentLine = Instance.new("Frame", main)
+accentLine.Size = UDim2.new(1, 0, 0, 2)
+accentLine.BackgroundColor3 = Color3.fromRGB(220, 55, 20)
+accentLine.BorderSizePixel = 0
+accentLine.ZIndex = 3
+Instance.new("UICorner", accentLine).CornerRadius = UDim.new(0, 12)
+local ag = Instance.new("UIGradient", accentLine)
+ag.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0,   Color3.fromRGB(255, 70, 15)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 160, 25)),
+    ColorSequenceKeypoint.new(1,   Color3.fromRGB(255, 70, 15)),
+}
+
+local header = Instance.new("Frame", main)
+header.Size = UDim2.new(1, 0, 0, 44)
+header.Position = UDim2.fromOffset(0, 4)
+header.BackgroundTransparency = 1
+header.ZIndex = 3
+
+do
+    local drag, ds, fs = false, nil, nil
+    header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag = true ds = i.Position fs = main.Position
+        end
+    end)
+    header.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if drag and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - ds
+            main.Position = UDim2.new(fs.X.Scale, fs.X.Offset + d.X, fs.Y.Scale, fs.Y.Offset + d.Y)
+        end
+    end)
+end
+
+local titleLbl = Instance.new("TextLabel", header)
+titleLbl.Size = UDim2.new(0.65, 0, 0, 20)
+titleLbl.Position = UDim2.fromOffset(12, 5)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "DIRECTX"
+titleLbl.Font = Enum.Font.GothamBlack
+titleLbl.TextSize = 17
+titleLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.ZIndex = 4
+local titleStroke = Instance.new("UIStroke", titleLbl)
+titleStroke.Color = Color3.fromRGB(200, 50, 15)
+titleStroke.Thickness = 1.5
+titleStroke.Transparency = 0.5
+
+local subLbl = Instance.new("TextLabel", header)
+subLbl.Size = UDim2.new(0.75, 0, 0, 12)
+subLbl.Position = UDim2.fromOffset(12, 26)
+subLbl.BackgroundTransparency = 1
+subLbl.Text = "BASE PROTECTOR"
+subLbl.Font = Enum.Font.GothamBold
+subLbl.TextSize = 8
+subLbl.TextColor3 = Color3.fromRGB(200, 48, 15)
+subLbl.TextXAlignment = Enum.TextXAlignment.Left
+subLbl.ZIndex = 4
+
+local closeBtn = Instance.new("TextButton", header)
+closeBtn.Size = UDim2.fromOffset(20, 20)
+closeBtn.Position = UDim2.new(1, -28, 0.5, -10)
+closeBtn.BackgroundColor3 = Color3.fromRGB(185, 38, 25)
+closeBtn.Text = "×"
+closeBtn.TextColor3 = Color3.fromRGB(255,255,255)
+closeBtn.TextSize = 15
+closeBtn.Font = Enum.Font.GothamBlack
+closeBtn.AutoButtonColor = false
+closeBtn.BorderSizePixel = 0
+closeBtn.ZIndex = 5
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(1, 0)
+closeBtn.MouseButton1Click:Connect(function() sg.Enabled = false end)
+
+local div = Instance.new("Frame", main)
+div.Size = UDim2.new(1, -24, 0, 1)
+div.Position = UDim2.fromOffset(12, 50)
+div.BackgroundColor3 = Color3.fromRGB(60, 20, 40)
+div.BorderSizePixel = 0
+div.ZIndex = 3
+local divGrad = Instance.new("UIGradient", div)
+divGrad.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0,   Color3.fromRGB(0,0,0)),
+    ColorSequenceKeypoint.new(0.3, Color3.fromRGB(180,45,12)),
+    ColorSequenceKeypoint.new(0.7, Color3.fromRGB(180,45,12)),
+    ColorSequenceKeypoint.new(1,   Color3.fromRGB(0,0,0)),
+}
+
+local pingLbl = Instance.new("TextLabel", main)
+pingLbl.Size = UDim2.new(1, -24, 0, 12)
+pingLbl.Position = UDim2.fromOffset(12, 55)
+pingLbl.BackgroundTransparency = 1
+pingLbl.Text = "PING — checking..."
+pingLbl.Font = Enum.Font.GothamBold
+pingLbl.TextSize = 8
+pingLbl.TextColor3 = Color3.fromRGB(70, 200, 70)
+pingLbl.TextXAlignment = Enum.TextXAlignment.Left
+pingLbl.ZIndex = 4
+
+task.spawn(function()
+    while task.wait(0.5) do
+        pcall(function()
+            local ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue())
+            local safe = ping <= 150
+            pingLbl.Text = "PING — " .. (safe and "SAFE" or "HIGH") .. " (" .. ping .. "ms)"
+            pingLbl.TextColor3 = safe and Color3.fromRGB(60,200,70) or Color3.fromRGB(255,75,75)
+        end)
+    end
+end)
+
+local statusLbl = Instance.new("TextLabel", main)
+statusLbl.Size = UDim2.new(1, -24, 0, 12)
+statusLbl.Position = UDim2.fromOffset(12, 67)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "— standing by"
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 8
+statusLbl.TextColor3 = Color3.fromRGB(75, 75, 90)
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.ZIndex = 4
+
+statusCallback = function(txt)
+    statusLbl.Text = "— " .. txt
+    statusLbl.TextColor3 = (txt == "watching..." or txt == "standing by")
+        and Color3.fromRGB(75, 75, 90)
+        or  Color3.fromRGB(255, 110, 25)
+end
+
+local function makeToggle(label, sublabel, accent, yPos, onEnable, onDisable)
+    local row = Instance.new("Frame", main)
+    row.Size = UDim2.new(1, -24, 0, 46)
+    row.Position = UDim2.fromOffset(12, yPos)
+    row.BackgroundColor3 = Color3.fromRGB(14, 10, 22)
+    row.BackgroundTransparency = 0.25
+    row.BorderSizePixel = 0
+    row.ZIndex = 3
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+    local rowStroke = Instance.new("UIStroke", row)
+    rowStroke.Color = Color3.fromRGB(35, 20, 50)
+    rowStroke.Thickness = 1
+
+    local stripe = Instance.new("Frame", row)
+    stripe.Size = UDim2.fromOffset(3, 28)
+    stripe.Position = UDim2.fromOffset(0, 9)
+    stripe.BackgroundColor3 = accent
+    stripe.BorderSizePixel = 0
+    stripe.ZIndex = 4
+    Instance.new("UICorner", stripe).CornerRadius = UDim.new(0, 2)
+
+    local lbl = Instance.new("TextLabel", row)
+    lbl.Size = UDim2.new(0.62, 0, 0, 18)
+    lbl.Position = UDim2.fromOffset(13, 5)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 10
+    lbl.TextColor3 = Color3.fromRGB(210, 210, 225)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 4
+
+    local sub = Instance.new("TextLabel", row)
+    sub.Size = UDim2.new(0.62, 0, 0, 11)
+    sub.Position = UDim2.fromOffset(13, 24)
+    sub.BackgroundTransparency = 1
+    sub.Text = sublabel
+    sub.Font = Enum.Font.Gotham
+    sub.TextSize = 7
+    sub.TextColor3 = Color3.fromRGB(65, 55, 80)
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.ZIndex = 4
+
+    local pill = Instance.new("TextButton", row)
+    pill.Size = UDim2.fromOffset(40, 20)
+    pill.Position = UDim2.new(1, -48, 0.5, -10)
+    pill.BackgroundColor3 = Color3.fromRGB(22, 16, 34)
+    pill.Text = ""
+    pill.AutoButtonColor = false
+    pill.BorderSizePixel = 0
+    pill.ZIndex = 5
+    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+    local ps = Instance.new("UIStroke", pill)
+    ps.Color = Color3.fromRGB(50, 35, 70)
+    ps.Thickness = 1
+
+    local knob = Instance.new("Frame", pill)
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.Position = UDim2.fromOffset(3, 3)
+    knob.BackgroundColor3 = Color3.fromRGB(85, 75, 105)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 6
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local on = false
+    pill.MouseButton1Click:Connect(function()
+        on = not on
+        if on then
+            TweenService:Create(pill,      TweenInfo.new(0.16), {BackgroundColor3 = accent}):Play()
+            TweenService:Create(knob,      TweenInfo.new(0.16), {Position = UDim2.fromOffset(23, 3), BackgroundColor3 = Color3.fromRGB(255,255,255)}):Play()
+            TweenService:Create(ps,        TweenInfo.new(0.16), {Color = accent, Transparency = 0.55}):Play()
+            TweenService:Create(rowStroke, TweenInfo.new(0.16), {Color = accent, Transparency = 0.65}):Play()
+            TweenService:Create(row,       TweenInfo.new(0.16), {BackgroundTransparency = 0.1}):Play()
+            lbl.TextColor3 = Color3.fromRGB(255,255,255)
+            onEnable()
+        else
+            TweenService:Create(pill,      TweenInfo.new(0.16), {BackgroundColor3 = Color3.fromRGB(22,16,34)}):Play()
+            TweenService:Create(knob,      TweenInfo.new(0.16), {Position = UDim2.fromOffset(3, 3), BackgroundColor3 = Color3.fromRGB(85,75,105)}):Play()
+            TweenService:Create(ps,        TweenInfo.new(0.16), {Color = Color3.fromRGB(50,35,70), Transparency = 0}):Play()
+            TweenService:Create(rowStroke, TweenInfo.new(0.16), {Color = Color3.fromRGB(35,20,50), Transparency = 0}):Play()
+            TweenService:Create(row,       TweenInfo.new(0.16), {BackgroundTransparency = 0.25}):Play()
+            lbl.TextColor3 = Color3.fromRGB(210,210,225)
+            onDisable()
+        end
+    end)
+end
+
+makeToggle(
+    "SPAM IF STEALING", "hooks prompt + hitbox + events",
+    Color3.fromRGB(220, 50, 18), 84,
+    function() core.AntiSteal = true  core.StealSpammed = {} statusCallback("anti-steal ACTIVE") end,
+    function() core.AntiSteal = false core.StealSpammed = {} statusCallback("standing by") end
+)
+makeToggle(
+    "ANTI-TP SCAM", "detects instant tp with tool equipped",
+    Color3.fromRGB(230, 140, 18), 140,
+    function() core.AntiTp = true  statusCallback("tp protector ACTIVE") end,
+    function() core.AntiTp = false statusCallback("standing by") end
+)
+makeToggle(
+    "BORDER KICK", "punish anyone inside steal hitbox",
+    Color3.fromRGB(40, 155, 255), 196,
+    function() core.BorderKick = true  core.BorderSpammed = {} statusCallback("border kick ACTIVE") end,
+    function() core.BorderKick = false core.BorderSpammed = {} statusCallback("standing by") end
+)
+
+local strip = Instance.new("Frame", main)
+strip.Size = UDim2.new(1, -24, 0, 20)
+strip.Position = UDim2.fromOffset(12, H - 26)
+strip.BackgroundColor3 = Color3.fromRGB(12, 8, 20)
+strip.BackgroundTransparency = 0.2
+strip.BorderSizePixel = 0
+strip.ZIndex = 3
+Instance.new("UICorner", strip).CornerRadius = UDim.new(0, 5)
+local stripStroke = Instance.new("UIStroke", strip)
+stripStroke.Color = Color3.fromRGB(45, 20, 60)
+stripStroke.Thickness = 1
+local stripLbl = Instance.new("TextLabel", strip)
+stripLbl.Size = UDim2.new(1, -10, 1, 0)
+stripLbl.Position = UDim2.fromOffset(7, 0)
+stripLbl.BackgroundTransparency = 1
+stripLbl.Text = "balloon → rocket → jail    0.5s intervals"
+stripLbl.Font = Enum.Font.Code
+stripLbl.TextSize = 7
+stripLbl.TextColor3 = Color3.fromRGB(55, 40, 75)
+stripLbl.TextXAlignment = Enum.TextXAlignment.Left
+stripLbl.ZIndex = 4
+
+-- ============================================================
+-- LOADING SCREEN (built after main so it sits on top)
+-- ============================================================
+local loadFrame = Instance.new("Frame", sg)
+loadFrame.Size = UDim2.fromOffset(220, 120)
+loadFrame.Position = UDim2.fromScale(0.5, 0.5)
+loadFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+loadFrame.BackgroundColor3 = Color3.fromRGB(8, 6, 14)
+loadFrame.BackgroundTransparency = 0.06
+loadFrame.BorderSizePixel = 0
+loadFrame.ZIndex = 20
+Instance.new("UICorner", loadFrame).CornerRadius = UDim.new(0, 12)
+
+local loadStroke = Instance.new("UIStroke", loadFrame)
+loadStroke.Color = Color3.fromRGB(200, 50, 15)
+loadStroke.Thickness = 1.4
+loadStroke.Transparency = 0.3
+
+local loadTopBar = Instance.new("Frame", loadFrame)
+loadTopBar.Size = UDim2.new(1, 0, 0, 2)
+loadTopBar.BackgroundColor3 = Color3.fromRGB(220, 55, 18)
+loadTopBar.BorderSizePixel = 0
+loadTopBar.ZIndex = 22
+Instance.new("UICorner", loadTopBar).CornerRadius = UDim.new(0, 12)
+local ltbg = Instance.new("UIGradient", loadTopBar)
+ltbg.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0,   Color3.fromRGB(255, 75, 15)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 160, 25)),
+    ColorSequenceKeypoint.new(1,   Color3.fromRGB(255, 75, 15)),
+}
+
+-- loader particles
+local loadParticles = {}
+local function spawnLoadParticle()
+    local p = Instance.new("Frame", loadFrame)
+    local sz = math.random(2, 4)
+    p.Size = UDim2.fromOffset(sz, sz)
+    p.BackgroundColor3 = (math.random() > 0.5)
+        and Color3.fromRGB(220, 60, 20)
+        or  Color3.fromRGB(255, 140, 30)
+    p.BackgroundTransparency = math.random(20, 55) / 100
+    p.BorderSizePixel = 0
+    p.ZIndex = 21
+    Instance.new("UICorner", p).CornerRadius = UDim.new(1, 0)
+    local px = math.random(0, 220)
+    local py = math.random(0, 120)
+    p.Position = UDim2.fromOffset(px, py)
+    local vx = (math.random() - 0.5) * 1.1
+    local vy = (math.random() - 0.5) * 1.1
+    table.insert(loadParticles, {frame=p, px=px, py=py, vx=vx, vy=vy, life=math.random(120,280), age=0})
+end
+for i = 1, 14 do spawnLoadParticle() end
+
+local loadParticleConn = RunService.Heartbeat:Connect(function()
+    for i = #loadParticles, 1, -1 do
+        local pt = loadParticles[i]
+        pt.age = pt.age + 1
+        pt.vy = pt.vy - 0.008
+        pt.px = pt.px + pt.vx
+        pt.py = pt.py + pt.vy
+        if pt.px < 0 or pt.px > 216 then pt.vx = -pt.vx pt.px = math.clamp(pt.px, 0, 216) end
+        if pt.py > 120 then pt.vy = -math.abs(pt.vy) * 0.8 pt.py = 120 end
+        if pt.py < 0 then pt.vy = math.abs(pt.vy) pt.py = 0 end
+        local alpha = 1 - (pt.age / pt.life)
+        pt.frame.BackgroundTransparency = 1 - (alpha * 0.6)
+        pt.frame.Position = UDim2.fromOffset(pt.px, pt.py)
+        if pt.age >= pt.life then
+            pt.frame:Destroy()
+            table.remove(loadParticles, i)
+            spawnLoadParticle()
+        end
+    end
+end)
+
+local loadTitle = Instance.new("TextLabel", loadFrame)
+loadTitle.Size = UDim2.new(1, -20, 0, 30)
+loadTitle.Position = UDim2.fromOffset(10, 12)
+loadTitle.BackgroundTransparency = 1
+loadTitle.Text = "DIRECTX"
+loadTitle.Font = Enum.Font.GothamBlack
+loadTitle.TextSize = 24
+loadTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+loadTitle.TextXAlignment = Enum.TextXAlignment.Center
+loadTitle.ZIndex = 22
+local ltStroke = Instance.new("UIStroke", loadTitle)
+ltStroke.Color = Color3.fromRGB(200, 50, 15)
+ltStroke.Thickness = 1.8
+ltStroke.Transparency = 0.25
+
+local loadSub = Instance.new("TextLabel", loadFrame)
+loadSub.Size = UDim2.new(1, -20, 0, 16)
+loadSub.Position = UDim2.fromOffset(10, 42)
+loadSub.BackgroundTransparency = 1
+loadSub.Text = "is loading..."
+loadSub.Font = Enum.Font.GothamMedium
+loadSub.TextSize = 11
+loadSub.TextColor3 = Color3.fromRGB(180, 50, 15)
+loadSub.TextXAlignment = Enum.TextXAlignment.Center
+loadSub.ZIndex = 22
+
+local progressBg = Instance.new("Frame", loadFrame)
+progressBg.Size = UDim2.new(1, -28, 0, 5)
+progressBg.Position = UDim2.fromOffset(14, 65)
+progressBg.BackgroundColor3 = Color3.fromRGB(22, 18, 32)
+progressBg.BorderSizePixel = 0
+progressBg.ZIndex = 22
+Instance.new("UICorner", progressBg).CornerRadius = UDim.new(1, 0)
+
+local progressFill = Instance.new("Frame", progressBg)
+progressFill.Size = UDim2.fromScale(0, 1)
+progressFill.BackgroundColor3 = Color3.fromRGB(220, 55, 18)
+progressFill.BorderSizePixel = 0
+progressFill.ZIndex = 23
+Instance.new("UICorner", progressFill).CornerRadius = UDim.new(1, 0)
+local progGrad = Instance.new("UIGradient", progressFill)
+progGrad.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 75, 15)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 170, 30)),
+}
+
+local tiktokLbl = Instance.new("TextLabel", loadFrame)
+tiktokLbl.Size = UDim2.new(1, -20, 0, 13)
+tiktokLbl.Position = UDim2.fromOffset(10, 76)
+tiktokLbl.BackgroundTransparency = 1
+tiktokLbl.Text = "follow directx on tiktok"
+tiktokLbl.Font = Enum.Font.Gotham
+tiktokLbl.TextSize = 8
+tiktokLbl.TextColor3 = Color3.fromRGB(70, 70, 85)
+tiktokLbl.TextXAlignment = Enum.TextXAlignment.Center
+tiktokLbl.ZIndex = 22
+
+local dotsLbl = Instance.new("TextLabel", loadFrame)
+dotsLbl.Size = UDim2.new(1, 0, 0, 14)
+dotsLbl.Position = UDim2.fromOffset(0, 96)
+dotsLbl.BackgroundTransparency = 1
+dotsLbl.Text = "● ● ●"
+dotsLbl.Font = Enum.Font.GothamBold
+dotsLbl.TextSize = 9
+dotsLbl.TextColor3 = Color3.fromRGB(200, 50, 15)
+dotsLbl.TextXAlignment = Enum.TextXAlignment.Center
+dotsLbl.ZIndex = 22
+
+-- loading animation then reveal main
+task.spawn(function()
+    -- dots
+    task.spawn(function()
+        local states = {"●  ○  ○","●  ●  ○","●  ●  ●","○  ●  ●","○  ○  ●","○  ○  ○"}
+        local i = 1
+        while loadFrame and loadFrame.Parent do
+            dotsLbl.Text = states[i]
+            i = (i % #states) + 1
+            task.wait(0.18)
+        end
+    end)
+
+    -- progress fill
+    local duration = 2.5
+    local elapsed  = 0
+    local step     = 0.016
+    while elapsed < duration do
+        elapsed = elapsed + step
+        local t = math.min(elapsed / duration, 1)
+        progressFill.Size = UDim2.fromScale(t, 1)
+        task.wait(step)
+    end
+
+    task.wait(0.3)
+
+    -- fade out loader
+    TweenService:Create(loadFrame, TweenInfo.new(0.45, Enum.EasingStyle.Quad), {BackgroundTransparency = 1}):Play()
+    TweenService:Create(loadStroke, TweenInfo.new(0.45), {Transparency = 1}):Play()
+    for _, d in ipairs(loadFrame:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            TweenService:Create(d, TweenInfo.new(0.35), {TextTransparency = 1}):Play()
+        elseif d:IsA("Frame") then
+            TweenService:Create(d, TweenInfo.new(0.35), {BackgroundTransparency = 1}):Play()
+        end
+    end
+    task.wait(0.5)
+    loadParticleConn:Disconnect()
+    loadFrame:Destroy()
+
+    -- show main
+    main.Visible = true
+    TweenService:Create(main, TweenInfo.new(0.4, Enum.EasingStyle.Quad), {BackgroundTransparency = 0.32}):Play()
+end)
